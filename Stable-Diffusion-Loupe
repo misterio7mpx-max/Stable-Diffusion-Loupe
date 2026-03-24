@@ -4,7 +4,7 @@
 // @version      8.0
 // @description  左右中央固定型、横並びUI、シームレス更新、クリック終了、最大8倍ズーム、パネルクリック移動
 // @author       うさぎ
-// @match        http://127.0.0.1:7861/*
+// @match        http://127.0.0.1:7860/*
 // @grant        GM_addStyle
 // ==/UserScript==
 
