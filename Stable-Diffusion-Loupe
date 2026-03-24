@@ -1,0 +1,210 @@
+// ==UserScript==
+// @name         Stable-Diffusion-Loupe (V8.0 Smart Move)
+// @namespace    http://tampermonkey.net/
+// @version      8.0
+// @description  左右中央固定型、横並びUI、シームレス更新、クリック終了、最大8倍ズーム、パネルクリック移動
+// @author       うさぎ
+// @match        http://127.0.0.1:7861/*
+// @grant        GM_addStyle
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    // 1. スタイル定義
+    const customCSS = `
+        /* メインコンテナ（左・中央・右切り替え対応） */
+        #usagi-loupe-container {
+            position: fixed; top: 10px; z-index: 10001;
+            display: flex; flex-direction: column; gap: 8px;
+            user-select: none;
+            transition: left 0.3s, right 0.3s, transform 0.3s;
+        }
+        .usagi-side-left { left: 15px; right: auto; transform: none; align-items: flex-start; }
+        .usagi-side-center { left: 50%; right: auto; transform: translateX(-50%); align-items: center; }
+        .usagi-side-right { right: 15px; left: auto; transform: none; align-items: flex-end; }
+
+        /* 起動ボタン（待機時） */
+        #usagi-loupe-btn-start {
+            background-color: transparent; color: #ffffff; border: none; cursor: pointer;
+            font-size: 28px; padding: 0; text-shadow: 0 0 5px rgba(0,0,0,1);
+        }
+
+        /* 横並びのコントロールパネル（全体をボタン化） */
+        #usagi-loupe-controls {
+            display: none; flex-direction: row; align-items: center; gap: 15px;
+            background-color: rgba(0, 0, 0, 0.7); padding: 8px 15px;
+            border-radius: 8px; border: 1px solid rgba(255,255,255,0.2);
+            cursor: pointer; /* マウスを乗せると指マークになります */
+        }
+
+        /* コントロール内の各要素 */
+        .usagi-control-item {
+            display: flex; flex-direction: row; align-items: center; gap: 5px;
+            color: #ffffff; font-size: 13px;
+        }
+        .usagi-slider { width: 80px; cursor: pointer; }
+
+        /* 透過シールド */
+        #usagi-loupe-overlay { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 9999; display: none; }
+
+        /* 固定型ルーペ本体 */
+        #usagi-loupe {
+            border-radius: 50%;
+            border: 2px solid #ffffff;
+            box-sizing: border-box;
+            box-shadow: 0 0 10px rgba(0,0,0,0.5);
+            pointer-events: none;
+            display: none;
+            background-repeat: no-repeat;
+            background-color: #1a202c;
+        }
+    `;
+    GM_addStyle(customCSS);
+
+    function initLoupe() {
+        let savedSize = localStorage.getItem('usagi-loupe-size') || 400;
+        let savedZoom = localStorage.getItem('usagi-loupe-zoom') || 2.0;
+
+        // 移動の状態を0〜3の数字で記憶します（0:左, 1:中央(右へ), 2:右, 3:中央(左へ)）
+        let savedPosIdx = parseInt(localStorage.getItem('usagi-loupe-pos-idx')) || 0;
+        const positions = ['left', 'center', 'right', 'center'];
+
+        const container = document.createElement('div');
+        container.id = 'usagi-loupe-container';
+        container.className = 'usagi-side-' + positions[savedPosIdx];
+        document.body.appendChild(container);
+
+        const btnStart = document.createElement('button');
+        btnStart.id = 'usagi-loupe-btn-start';
+        btnStart.textContent = '🔍';
+        container.appendChild(btnStart);
+
+        const controls = document.createElement('div');
+        controls.id = 'usagi-loupe-controls';
+        container.appendChild(controls);
+
+        // パネル全体をクリックした時の移動処理
+        controls.onclick = (e) => {
+            e.stopPropagation();
+
+            // 要素が「input（スライダー）」なら移動をキャンセル
+            if (e.target.tagName.toLowerCase() === 'input') {
+                return;
+            }
+
+            // 状態を1つ進め、3を超えたら0に戻すループ処理
+            savedPosIdx = (savedPosIdx + 1) % 4;
+            localStorage.setItem('usagi-loupe-pos-idx', savedPosIdx);
+            container.className = 'usagi-side-' + positions[savedPosIdx];
+        };
+
+        const createSlider = (label, min, max, step, current, storageKey, unit, id) => {
+            const wrapper = document.createElement('div');
+            wrapper.className = 'usagi-control-item';
+            // 文字部分（span）をクリックしてもパネルの移動が発動します
+            wrapper.innerHTML = `<span>${label}:</span><span id="${id}-val" style="display:inline-block; width:30px; text-align:right;">${current}</span><span>${unit}</span>`;
+
+            const slider = document.createElement('input');
+            slider.type = 'range'; slider.className = 'usagi-slider';
+            slider.min = min; slider.max = max; slider.step = step; slider.value = current;
+
+            slider.oninput = (e) => {
+                const val = e.target.value;
+                document.getElementById(`${id}-val`).textContent = (id === 'zoom') ? parseFloat(val).toFixed(1) : val;
+                localStorage.setItem(storageKey, val);
+                if(id === 'size') {
+                    loupe.style.width = val + 'px';
+                    loupe.style.height = val + 'px';
+                }
+            };
+
+            // スライダー自体のクリックイベントが親に伝わるのを防ぐ二重の安全策
+            slider.onclick = (e) => e.stopPropagation();
+
+            wrapper.insertBefore(slider, wrapper.children[1]);
+            return wrapper;
+        };
+
+        controls.appendChild(createSlider('size', 200, 800, 10, savedSize, 'usagi-loupe-size', 'px', 'size'));
+        controls.appendChild(createSlider('zoom', 1.0, 8.0, 0.1, savedZoom, 'usagi-loupe-zoom', 'x', 'zoom'));
+
+        const loupe = document.createElement('div');
+        loupe.id = 'usagi-loupe';
+        loupe.style.width = savedSize + 'px';
+        loupe.style.height = savedSize + 'px';
+        container.appendChild(loupe);
+
+        const overlay = document.createElement('div');
+        overlay.id = 'usagi-loupe-overlay';
+        document.body.appendChild(overlay);
+
+        const toggleMode = (active) => {
+            overlay.style.display = active ? 'block' : 'none';
+            btnStart.style.display = active ? 'none' : 'block';
+            controls.style.display = active ? 'flex' : 'none';
+            if (!active) {
+                loupe.style.display = 'none';
+            }
+        };
+
+        btnStart.onclick = () => toggleMode(true);
+        overlay.onclick = () => toggleMode(false);
+
+        document.addEventListener('mousemove', (e) => {
+            if (overlay.style.display === 'none') return;
+
+            const curSize = parseInt(localStorage.getItem('usagi-loupe-size') || 400);
+            const curZoom = parseFloat(localStorage.getItem('usagi-loupe-zoom') || 2.0);
+            const radius = curSize / 2;
+
+            const imgs = document.querySelectorAll('img');
+            let candidates = [];
+            imgs.forEach(img => {
+                if (img.offsetParent === null) return;
+                const r = img.getBoundingClientRect();
+                if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+                    candidates.push({ img, area: r.width * r.height, rect: r });
+                }
+            });
+
+            if (candidates.length > 0) {
+                candidates.sort((a, b) => b.area - a.area);
+                const targetImg = candidates[0].img, rect = candidates[0].rect;
+                const imgRatio = targetImg.naturalWidth / targetImg.naturalHeight;
+                const boxRatio = rect.width / rect.height;
+
+                let rW = rect.width, rH = rect.height, rL = 0, rT = 0;
+                const style = window.getComputedStyle(targetImg);
+
+                if (style.objectFit === 'contain') {
+                    if (imgRatio > boxRatio) {
+                        rH = rect.width / imgRatio;
+                        rT = style.objectPosition.includes('top') ? 0 : (rect.height - rH) / 2;
+                    } else {
+                        rW = rect.height * imgRatio;
+                        rL = style.objectPosition.includes('left') ? 0 : (rect.width - rW) / 2;
+                    }
+                }
+
+                const x = e.clientX - (rect.left + rL);
+                const y = e.clientY - (rect.top + rT);
+
+                if (x >= 0 && x <= rW && y >= 0 && y <= rH) {
+                    loupe.style.display = 'block';
+                    loupe.style.backgroundImage = `url("${targetImg.src}")`;
+
+                    const bgX = radius - (x * curZoom);
+                    const bgY = radius - (y * curZoom);
+
+                    loupe.style.backgroundPosition = `${bgX}px ${bgY}px`;
+                    loupe.style.backgroundSize = `${rW * curZoom}px ${rH * curZoom}px`;
+                    return;
+                }
+            }
+            loupe.style.display = 'none';
+        });
+    }
+
+    window.addEventListener('load', initLoupe);
+})();
